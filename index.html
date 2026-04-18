@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Matrix Optics Engine: Compound Microscope</title>
+    <style>
+        :root {
+            --bg: #0d1117;
+            --panel: rgba(22, 27, 34, 0.95);
+            --border: #30363d;
+            --text: #c9d1d9;
+            --accent: #58a6ff;
+            --real: #3fb950;
+            --virtual: #f85149;
+            --obj: #d2a8ff;
+            --warn: #ff7b72;
+        }
+
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            background-color: var(--bg); color: var(--text);
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            overflow: hidden; user-select: none;
+        }
+
+        canvas { display: block; cursor: crosshair; }
+
+        .panel {
+            position: absolute;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 12px 32px rgba(0,0,0,0.8);
+            backdrop-filter: blur(12px);
+        }
+
+        #ui-panel { top: 20px; left: 20px; width: 320px; }
+        #output-panel { top: 20px; right: 20px; width: 300px; font-family: 'Courier New', monospace; }
+        
+        #warning-banner {
+            position: absolute; top: 20px; left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 123, 114, 0.1);
+            border: 1px solid var(--warn);
+            color: var(--warn);
+            padding: 15px 30px; border-radius: 8px;
+            font-weight: bold; letter-spacing: 1px;
+            box-shadow: 0 0 20px rgba(255, 123, 114, 0.2);
+            display: none; text-align: center;
+        }
+
+        h2 { margin: 0 0 15px 0; font-size: 1.1rem; color: #fff; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+
+        .control-group { margin-bottom: 15px; }
+        .control-group label { display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 5px; color: #8b949e; }
+        .control-group label span:last-child { color: var(--accent); font-weight: bold; }
+        
+        input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+        .stat-row { display: flex; justify-content: space-between; padding: 6px 0; font-size: 0.85rem; border-bottom: 1px dashed var(--border); }
+        .stat-row.highlight { color: #fff; font-weight: bold; border-bottom: none; padding-top: 12px; }
+        
+        .sign-upright { color: var(--real); }
+        .sign-inverted { color: var(--warn); }
+
+        #zoom-window {
+            position: absolute; bottom: 20px; right: 20px;
+            width: 250px; height: 250px;
+            border: 2px solid var(--border); border-radius: 50%;
+            background: #000; display: none; pointer-events: none;
+            box-shadow: 0 0 30px rgba(88, 166, 255, 0.15);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="warning-banner">⚠️ OPTICAL CONDITION FAILED<br><span id="warn-text" style="font-size: 0.85em; font-weight: normal;"></span></div>
+
+    <canvas id="simCanvas"></canvas>
+    <canvas id="zoom-window"></canvas>
+
+    <div id="ui-panel" class="panel">
+        <h2>Optical Parameters</h2>
+        <div class="control-group">
+            <label><span>Objective Focal (f₁)</span> <span id="val-f1">40 mm</span></label>
+            <input type="range" id="slider-f1" min="10" max="80" value="40">
+        </div>
+        <div class="control-group">
+            <label><span>Eyepiece Focal (f₂)</span> <span id="val-f2">120 mm</span></label>
+            <input type="range" id="slider-f2" min="50" max="250" value="120">
+        </div>
+        <div class="control-group">
+            <label><span>Object Distance (u₁)</span> <span id="val-u1">-48 mm</span></label>
+            <input type="range" id="slider-u1" min="-150" max="-11" value="-48">
+        </div>
+        <div class="control-group">
+            <label><span>Object Height (h₀)</span> <span id="val-h0">15 mm</span></label>
+            <input type="range" id="slider-h0" min="5" max="50" value="15">
+        </div>
+        <div class="control-group">
+            <label><span>Tube Length (L)</span> <span id="val-L">320 mm</span></label>
+            <input type="range" id="slider-L" min="150" max="500" value="320">
+        </div>
+        <div style="margin-top: 15px;">
+            <label style="font-size: 0.85rem; color: #8b949e; display: flex; align-items: center; gap: 8px;">
+                <input type="checkbox" id="toggle-zoom"> Enable Eyepiece FOV
+            </label>
+        </div>
+    </div>
+
+    <div id="output-panel" class="panel">
+        <h2>Kinematic State</h2>
+        <div class="stat-row"><span>Obj. Image Dist (v₁)</span> <span id="out-v1">0.00 mm</span></div>
+        <div class="stat-row"><span>Obj. Magnification (m₁)</span> <span id="out-m1">0.00x</span></div>
+        <div class="stat-row"><span>Eyepiece Object (u₂)</span> <span id="out-u2">0.00 mm</span></div>
+        <div class="stat-row"><span>Final Image Dist (v₂)</span> <span id="out-v2">0.00 mm</span></div>
+        <div class="stat-row"><span>Eye Magnification (m₂)</span> <span id="out-m2">0.00x</span></div>
+        <div class="stat-row highlight"><span>Linear Mag (M)</span> <span id="out-M-lin">0.00x</span></div>
+        <div class="stat-row highlight"><span>Angular Mag (M_θ)</span> <span id="out-M-ang">0.00x</span></div>
+    </div>
+
+<script>
+/**
+ * Rigorous Geometrical Optics Engine using ABCD Ray Transfer Matrices.
+ * Strictly enforces Cartesian sign conventions.
+ */
+
+// --- 1. CORE MATH & MATRIX CLASSES ---
+class Vector2 {
+    constructor(y, theta) {
+        this.y = y;         // Height from optical axis
+        this.theta = theta; // Paraxial angle (dy/dx)
+    }
+}
+
+class RayMatrix {
+    // Translates ray by distance d
+    static propagate(v, d) {
+        return new Vector2(v.y + v.theta * d, v.theta);
+    }
+    // Refracts ray through thin lens of focal length f
+    static refract(v, f) {
+        return new Vector2(v.y, v.theta - (v.y / f));
+    }
+}
+
+// --- 2. PHYSICS ENGINE ---
+class OpticsEngine {
+    constructor() {
+        this.params = { f1: 40, f2: 120, u1: -48, h0: 15, L: 320 };
+        this.state = {};
+        this.rays = [];
+    }
+
+    update(newParams) {
+        Object.assign(this.params, newParams);
+        this.solveKinematics();
+        if (this.state.isValid) this.traceRays();
+    }
+
+    solveKinematics() {
+        const { f1, f2, u1, h0, L } = this.params;
+        let s = { isValid: true, warning: "" };
+
+        // 1. Objective Lens (at x = 0)
+        // 1/v1 = 1/f1 + 1/u1
+        let inv_v1 = (1 / f1) + (1 / u1);
+        s.v1 = 1 / inv_v1;
+        s.m1 = s.v1 / u1;
+        s.h1 = h0 * s.m1;
+
+        // Validation: Objective must form a REAL image
+        if (s.v1 <= 0) {
+            s.isValid = false;
+            s.warning = "Objective forming virtual image. Move object outside f₁.";
+            this.state = s; return;
+        }
+
+        // 2. Intermediate Propagation
+        s.u2 = s.v1 - L; // Position relative to eyepiece
+
+        // Validation: Image must form BEFORE the eyepiece
+        if (s.u2 >= 0) {
+            s.isValid = false;
+            s.warning = "Intermediate image forms behind the eyepiece. Increase Tube Length (L).";
+            this.state = s; return;
+        }
+
+        // Validation: Image must be WITHIN eyepiece focal length
+        if (Math.abs(s.u2) >= f2) {
+            s.isValid = false;
+            s.warning = `Intermediate image must be inside eyepiece focal point (|u₂| < f₂). Current |u₂| = ${Math.abs(s.u2).toFixed(1)} mm.`;
+            this.state = s; return;
+        }
+
+        // 3. Eyepiece Lens (at x = L)
+        let inv_v2 = (1 / f2) + (1 / s.u2);
+        s.v2 = 1 / inv_v2; // Will be negative (virtual)
+        s.m2 = s.v2 / s.u2;
+        s.h2 = s.h1 * s.m2;
+
+        // 4. Total Magnifications
+        s.M_lin = s.m1 * s.m2;
+        
+        // Angular Mag: M_ang = m1 * (D / f2) where D is near point (250mm)
+        // M_ang describes visual angle vs viewing object directly at 250mm
+        s.M_ang = Math.abs(s.m1) * (250 / f2);
+
+        this.state = s;
+    }
+
+    traceRays() {
+        this.rays = [];
+        const { u1, h0, f1, L, f2 } = this.params;
+        const { v1, v2 } = this.state;
+
+        // We trace a cone of rays from the object tip to the objective lens pupil
+        // Hitting objective at y = +20, 0, -20
+        const targetHeights = [20, 0, -20];
+
+        targetHeights.forEach(y_target => {
+            let ray = { real: [], virtual: [] };
+            
+            // Start at Object
+            ray.real.push({ x: u1, y: h0 });
+            
+            // Calculate initial trajectory to hit target on lens 1
+            let theta0 = (y_target - h0) / (0 - u1);
+            let v = new Vector2(h0, theta0);
+
+            // Propagate to Objective (x=0)
+            v = RayMatrix.propagate(v, -u1);
+            ray.real.push({ x: 0, y: v.y });
+
+            // Refract through Objective
+            v = RayMatrix.refract(v, f1);
+
+            // Propagate to Intermediate Image (for drawing precision)
+            let v_int = RayMatrix.propagate(v, v1);
+            ray.real.push({ x: v1, y: v_int.y });
+
+            // Propagate to Eyepiece (x=L)
+            let dist_to_eye = L - v1;
+            v = RayMatrix.propagate(v_int, dist_to_eye);
+            ray.real.push({ x: L, y: v.y });
+
+            // Refract through Eyepiece
+            v = RayMatrix.refract(v, f2);
+
+            // Propagate to Observer Eye (arbitrary distance for drawing)
+            let v_eye = RayMatrix.propagate(v, 200);
+            ray.real.push({ x: L + 200, y: v_eye.y });
+
+            // MATHEMATICAL BACKTRACE (Virtual rays)
+            // Start at Eyepiece, propagate backward by distance v2 (which is negative)
+            ray.virtual.push({ x: L, y: v.y - (v.theta * 0) }); // Starting point
+            let v_virt = RayMatrix.propagate(v, v2); 
+            ray.virtual.push({ x: L + v2, y: v_virt.y }); // Should perfectly hit final image tip
+
+            this.rays.push(ray);
+        });
+    }
+}
+
+// --- 3. RENDERER & UI BINDING ---
+const engine = new OpticsEngine();
+const canvas = document.getElementById('simCanvas');
+const ctx = canvas.getContext('2d');
+const zoomCanvas = document.getElementById('zoom-window');
+const zoomCtx = zoomCanvas.getContext('2d');
+
+let showZoom = false;
+
+function init() {
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Bind UI
+    ['f1', 'f2', 'u1', 'h0', 'L'].forEach(id => {
+        document.getElementById(`slider-${id}`).addEventListener('input', (e) => {
+            let val = parseFloat(e.target.value);
+            document.getElementById(`val-${id}`).innerText = `${val} mm`;
+            
+            let params = {};
+            params[id] = val;
+            engine.update(params);
+            updateUI();
+            render();
+        });
+    });
+
+    document.getElementById('toggle-zoom').addEventListener('change', (e) => {
+        showZoom = e.target.checked;
+        zoomCanvas.style.display = showZoom ? 'block' : 'none';
+        render();
+    });
+
+    engine.update({}); // Initial solve
+    updateUI();
+    render();
+}
+
+function updateUI() {
+    const s = engine.state;
+    const banner = document.getElementById('warning-banner');
+    
+    if (!s.isValid) {
+        banner.style.display = 'block';
+        document.getElementById('warn-text').innerText = s.warning;
+        return;
+    } else {
+        banner.style.display = 'none';
+    }
+
+    const formatMag = (m) => {
+        const signStr = m > 0 ? '+' : '';
+        const classStr = m > 0 ? 'sign-upright' : 'sign-inverted';
+        const typeStr = m > 0 ? '(Upright)' : '(Inverted)';
+        return `<span class="${classStr}">${signStr}${m.toFixed(2)}x ${typeStr}</span>`;
+    };
+
+    document.getElementById('out-v1').innerText = `${s.v1 > 0 ? '+' : ''}${s.v1.toFixed(1)} mm`;
+    document.getElementById('out-m1').innerHTML = formatMag(s.m1);
+    document.getElementById('out-u2').innerText = `${s.u2 > 0 ? '+' : ''}${s.u2.toFixed(1)} mm`;
+    document.getElementById('out-v2').innerText = `${s.v2 > 0 ? '+' : ''}${s.v2.toFixed(1)} mm`;
+    document.getElementById('out-m2').innerHTML = formatMag(s.m2);
+    document.getElementById('out-M-lin').innerHTML = formatMag(s.M_lin);
+    document.getElementById('out-M-ang').innerText = `${s.M_ang.toFixed(1)}x (Visual)`;
+}
+
+function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    render();
+}
+
+function render() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    if (!engine.state.isValid) return; // Halt rendering if physics break
+
+    const { f1, f2, u1, h0, L } = engine.params;
+    const { v1, h1, v2, h2 } = engine.state;
+
+    ctx.save();
+    // Offset view: Center the midpoint between lenses on screen
+    const cx = canvas.width / 2 - (L / 2);
+    const cy = canvas.height / 2;
+    ctx.translate(cx, cy);
+
+    // 1. Optical Axis
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+    ctx.beginPath(); ctx.moveTo(-2000, 0); ctx.lineTo(2000, 0); ctx.stroke();
+
+    // 2. Lenses & Focal Points
+    drawLens(0, 40, 'rgba(88, 166, 255, 0.4)'); // Objective
+    drawPoint(-f1, 0, '#58a6ff'); drawPoint(f1, 0, '#58a6ff');
+    
+    drawLens(L, 60, 'rgba(255, 153, 51, 0.4)'); // Eyepiece
+    drawPoint(L - f2, 0, '#ff9933'); drawPoint(L + f2, 0, '#ff9933');
+
+    // 3. Rays (Matrix Traced)
+    engine.rays.forEach(ray => {
+        // Real Rays
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(ray.real[0].x, -ray.real[0].y); // Canvas Y is inverted
+        for(let i=1; i<ray.real.length; i++) {
+            ctx.lineTo(ray.real[i].x, -ray.real[i].y);
+        }
+        ctx.stroke();
+
+        // Virtual Extensions
+        ctx.strokeStyle = 'rgba(248, 81, 73, 0.6)';
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(ray.virtual[0].x, -ray.virtual[0].y);
+        ctx.lineTo(ray.virtual[1].x, -ray.virtual[1].y);
+        ctx.stroke();
+    });
+    ctx.setLineDash([]);
+
+    // 4. Optical Entities
+    drawArrow(u1, h0, '#d2a8ff', 'Obj');                 // Source Object
+    drawArrow(v1, h1, '#3fb950', 'Img₁ (Real)');         // Intermediate
+    drawArrow(L + v2, h2, '#f85149', 'Img₂ (Virtual)');  // Final
+
+    ctx.restore();
+
+    if (showZoom) renderEyepieceFOV();
+}
+
+function drawLens(x, r, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(x, 0, 8, r, 0, 0, Math.PI*2);
+    ctx.fill();
+}
+
+function drawPoint(x, y, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(x, -y, 3, 0, Math.PI*2); ctx.fill();
+}
+
+function drawArrow(x, h, color, label) {
+    ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, -h); ctx.stroke();
+
+    // Arrowhead
+    const dir = h > 0 ? 1 : -1;
+    ctx.beginPath();
+    ctx.moveTo(x, -h);
+    ctx.lineTo(x - 5, -h + dir * 6);
+    ctx.lineTo(x + 5, -h + dir * 6);
+    ctx.fill();
+
+    ctx.font = "11px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(label, x, -h + (dir * 18));
+}
+
+function renderEyepieceFOV() {
+    zoomCtx.clearRect(0, 0, zoomCanvas.width, zoomCanvas.height);
+    if (!engine.state.isValid) return;
+
+    zoomCtx.save();
+    zoomCtx.translate(zoomCanvas.width / 2, zoomCanvas.height / 2);
+    
+    // Crosshairs
+    zoomCtx.strokeStyle = 'rgba(255,255,255,0.1)'; zoomCtx.lineWidth = 1;
+    zoomCtx.beginPath();
+    zoomCtx.moveTo(-150, 0); zoomCtx.lineTo(150, 0);
+    zoomCtx.moveTo(0, -150); zoomCtx.lineTo(0, 150);
+    zoomCtx.stroke();
+
+    // Angular Magnification Representation
+    // Base object height is normalized to look "small", final image scaled by M_lin
+    const viewScale = 1.5; 
+    const apparentH = engine.state.h2 * viewScale;
+
+    // Draw final virtual image
+    zoomCtx.strokeStyle = '#f85149'; zoomCtx.fillStyle = '#f85149';
+    zoomCtx.lineWidth = 2;
+    zoomCtx.beginPath(); zoomCtx.moveTo(0, 0); zoomCtx.lineTo(0, -apparentH); zoomCtx.stroke();
+    
+    const dir = apparentH > 0 ? 1 : -1;
+    zoomCtx.beginPath();
+    zoomCtx.moveTo(0, -apparentH);
+    zoomCtx.lineTo(-6, -apparentH + dir * 8);
+    zoomCtx.lineTo(6, -apparentH + dir * 8);
+    zoomCtx.fill();
+
+    zoomCtx.restore();
+
+    zoomCtx.fillStyle = '#fff'; zoomCtx.font = '11px Courier'; zoomCtx.textAlign = 'center';
+    zoomCtx.fillText(`EYEPIECE FOV (M: ${engine.state.M_ang.toFixed(1)}x)`, zoomCanvas.width/2, 20);
+}
+
+init();
+</script>
+</body>
+</html>
